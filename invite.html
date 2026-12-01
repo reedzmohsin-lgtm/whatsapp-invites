@@ -13,7 +13,7 @@
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
-  <link rel="stylesheet" href="styles.css?v=8" />
+  <link rel="stylesheet" href="styles.css?v=9" />
 </head>
 <body>
   <div class="wrap invite">
@@ -59,7 +59,8 @@
     </div>
   </div>
 
-  <script src="shared.js?v=8"></script>
+  <script src="vendor/libphonenumber.js?v=1.13.17"></script>
+  <script src="shared.js?v=9"></script>
   <script>
     (function () {
       const $ = (id) => document.getElementById(id);
@@ -68,7 +69,7 @@
       try {
         ev = decodeEvent(params.get("e") || "");
       } catch (_) {}
-      if (!ev || !ev.t) {
+      if (eventErrors(ev).length) {
         $("error").hidden = false;
         return;
       }

@@ -1,0 +1,34 @@
+// npm install --no-save jsdom; node tests/dom.cjs
+const {JSDOM}=require('jsdom');
+const fs=require('node:fs'); const path=require('node:path'); const assert=require('node:assert/strict');
+const root=path.resolve(__dirname,'..');
+const dom=new JSDOM(fs.readFileSync(path.join(root,'index.html'),'utf8'),{url:'https://example.test/',runScripts:'outside-only'});
+const w=dom.window; const evaluate=source=>require('node:vm').runInContext(source,dom.getInternalVMContext());
+w.TextEncoder=TextEncoder;w.TextDecoder=TextDecoder;w.matchMedia=()=>({matches:false});w.alert=()=>{};w.confirm=()=>true;w.open=()=>null;
+w.URL.createObjectURL=()=> 'blob:test';w.URL.revokeObjectURL=()=>{};
+for(const f of ['vendor/libphonenumber.js','shared.js','templates.js'])evaluate(fs.readFileSync(path.join(root,f),'utf8'));
+w.renderCard=()=>{};w.ensureCardFonts=()=>Promise.resolve();
+evaluate(fs.readFileSync(path.join(root,'app.js'),'utf8'));
+const field=(id,value)=>{w.document.getElementById(id).value=value;w.document.getElementById(id).dispatchEvent(new w.Event('input'));};
+(async()=>{
+ for(const [id,value]of Object.entries({title:'Lunch',startDate:'2027-12-05',startTime:'12:00',endDate:'2027-12-05',endTime:'11:00',cc:'673',hostPhone:'7123456'}))field(id,value);
+ assert.equal(w.document.getElementById('sendNext').disabled,true);
+ assert.match(w.document.getElementById('validationErrors').textContent,/End must/);
+ field('endTime','14:00');assert.equal(w.document.getElementById('sendNext').disabled,false);
+ const imported=w.addGuests([{name:'Guest',phone:'7123456'},{name:'Duplicate',phone:'+6737123456'},{name:'Bad',phone:'1'}]);
+ assert.equal(imported.added,2);assert.equal(imported.duplicates,1);assert.equal(imported.invalid,1);
+ await w.sendTo(0);assert.match(w.document.getElementById('guestRows').textContent,/Opened — unconfirmed/);
+ const click=text=>Array.from(w.document.querySelectorAll('#guestRows button')).find(b=>b.textContent===text).click();
+ click('Mark sent');assert.match(w.document.getElementById('progress').textContent,/1 of 1 valid guests confirmed sent/);click('Undo');
+ w.matchMedia=()=>({matches:true});w.navigator.canShare=()=>true;w.navigator.share=async()=>{throw new w.DOMException('cancel','AbortError')};
+ w.addAttachment(new w.File(['test'],'agenda.txt',{type:'text/plain'}),false);
+ await w.sendTo(0);assert.match(w.document.getElementById('guestRows').textContent,/Not started/);
+ w.navigator.share=async()=>{};await w.sendTo(0);assert.match(w.document.getElementById('guestRows').textContent,/Shared — unconfirmed/);
+ click('Undo');
+ w.navigator.canShare=({files})=>files.length===1 && files[0].name==='agenda.txt';
+ w.downloadBlob=()=>{};
+ w.addAttachment(new w.File(['pdf'],'manual.pdf',{type:'application/pdf'}),false);
+ await w.sendTo(0);assert.match(w.document.getElementById('guestRows').textContent,/Attach manually: manual.pdf/);
+ let data=JSON.parse(w.localStorage.getItem('wa-invites-v1'));delete data.guests[0].status;data.guests[0].sent=true;w.localStorage.setItem('wa-invites-v1',JSON.stringify(data));w.load();w.render();assert.match(w.document.getElementById('guestRows').textContent,/Opened — unconfirmed/);
+ console.log('DOM checks passed: date validation, imports, status transitions, cancellation, migration.');
+})().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>w.close());

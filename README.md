@@ -38,7 +38,20 @@ Enter the public address in **Public site address** on the organizer page.
 - **Google Contacts**: Export → Google CSV.
 - **Any CSV** with a `Name` column and a `Phone`/`Mobile` column. See `sample-contacts.csv`.
 
-Numbers that start with `0` get the default country code added.
+Local numbers use the default country calling code (673 Brunei, 60 Malaysia, 65 Singapore). International numbers can start with `+` or `00`. Valid numbers are displayed in international form before sending. Numbering-plan validation does not check whether a number has a WhatsApp account. Import summaries show duplicates and invalid entries; invalid entries remain editable but cannot be sent to.
+
+## Validation and sending status (version 9)
+
+- Correct event validation errors before copying, exporting or sending. An end must follow the start; overnight events need the next day's end date. Leaving the end time blank creates a two-hour calendar entry. Incomplete or invalid guest links show an error instead of broken calendar controls.
+- Opening WhatsApp records **Opened**, and completing the Share menu records **Shared**. Neither confirms delivery. After sending to the intended recipient in WhatsApp, select **Mark sent**. **Undo** returns the guest to the queue. Pending manual attachments are shown until confirmation.
+- Old automatic Sent flags migrate to Opened, because the previous version did not confirm delivery.
+- Phone metadata is bundled locally from libphonenumber-js 1.13.17 (MIT; license in `vendor/`). No external phone lookup is performed.
+
+## Tests
+
+Run `node --test tests/*.test.cjs` for date, payload and phone validation checks.
+For simulated DOM checks, install jsdom (`npm install --no-save jsdom`) and run `node tests/dom.cjs`.
+For browser checks, install Playwright (`npm install --no-save playwright` and `npx playwright install chromium`), then run `node tests/browser.cjs`. An existing browser can be selected with `CHROMIUM_PATH`. The browser tests mock WhatsApp handoff; check actual sharing on iPhone/Android before release.
 
 ## Limits of WhatsApp links
 

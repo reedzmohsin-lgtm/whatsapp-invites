@@ -84,6 +84,7 @@ function icsFold(line) {
 }
 
 function buildIcs(ev) {
+  requireValidEvent(ev);
   const start = new Date(ev.s);
   const end = ev.e ? new Date(ev.e) : new Date(start.getTime() + 2 * 3600 * 1000);
   const map = mapUrl(ev);
@@ -129,6 +130,7 @@ function downloadIcs(ev) {
 }
 
 function googleCalendarUrl(ev) {
+  requireValidEvent(ev);
   const start = new Date(ev.s);
   const end = ev.e ? new Date(ev.e) : new Date(start.getTime() + 2 * 3600 * 1000);
   const map = mapUrl(ev);
@@ -153,16 +155,50 @@ function rsvpLink(ev, answer, guestName) {
   return waLink(ev.h, `RSVP: ${answer} for "${ev.t}"${who}`);
 }
 
-// Normalise a phone number to the digits-only international form that wa.me expects.
-function normalizePhone(raw, defaultCountryCode) {
-  if (!raw) return "";
-  let s = String(raw).trim();
-  const plus = s.startsWith("+");
-  let d = s.replace(/\D/g, "");
-  if (!d) return "";
-  if (plus) return d;
-  if (d.startsWith("00")) return d.slice(2);
+// Validate using bundled numbering-plan metadata; this does not verify WhatsApp membership.
+function phoneResult(raw, defaultCountryCode) {
+  const input = String(raw || "").trim();
+  if (!input) return { phone: "", error: "Enter a phone number." };
+  if (!/^[+\d\s().-]+$/.test(input)) return { phone: "", error: "Use a phone number without letters or extensions." };
   const cc = String(defaultCountryCode || "").replace(/\D/g, "");
-  if (d.startsWith("0") && cc) return cc + d.replace(/^0+/, "");
-  return d;
+  let value = input.replace(/^00/, "+");
+  const digits = value.replace(/\D/g, "");
+  // Also accept already international digits, as used by imported contacts.
+  if (!value.startsWith("+") && cc && digits.startsWith(cc)) {
+    const international = libphonenumber.parsePhoneNumberFromString("+" + digits);
+    if (international && international.isValid()) value = "+" + digits;
+  }
+  if (!value.startsWith("+") && !cc) return { phone: "", error: "Add +country code, or set the default country code." };
+  try {
+    const parsed = libphonenumber.parsePhoneNumberFromString(value, { defaultCallingCode: cc || undefined, extract: false });
+    if (!parsed || !parsed.isValid()) return { phone: "", error: "Invalid number for this country. Check the country code and digits." };
+    return { phone: parsed.number.slice(1), error: "" };
+  } catch (_) { return { phone: "", error: "Check the country code and phone number." }; }
+}
+
+function normalizePhone(raw, defaultCountryCode) {
+  return phoneResult(raw, defaultCountryCode).phone;
+}
+
+function eventErrors(ev) {
+  if (!ev || typeof ev !== "object" || Array.isArray(ev)) return ["Invalid invitation."];
+  const errors = [];
+  if (typeof ev.t !== "string" || !ev.t.trim()) errors.push("Enter an event title.");
+  const validDate = (v) => {
+    if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(v)) return false;
+    const parsed = new Date(v);
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 19) === v.slice(0, 19);
+  };
+  if (!validDate(ev.s)) errors.push("Enter a valid start date and time.");
+  if (ev.e && (!validDate(ev.e) || Date.parse(ev.e) <= Date.parse(ev.s))) errors.push("End must be after start. For an overnight event, choose the following date.");
+  for (const key of ["b", "l", "m", "n", "h"]) {
+    if (ev[key] != null && typeof ev[key] !== "string") errors.push("Invalid invitation details.");
+  }
+  if (ev.h && (typeof ev.h !== "string" || !normalizePhone("+" + ev.h, ""))) errors.push("Enter a valid host WhatsApp number.");
+  return errors;
+}
+
+function requireValidEvent(ev) {
+  const errors = eventErrors(ev);
+  if (errors.length) throw new Error(errors.join(" "));
 }
