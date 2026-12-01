@@ -139,6 +139,11 @@ function load() {
   }
   FIELDS.forEach((f) => { if (typeof data[f] === "string") $(f).value = data[f]; });
   guests = Array.isArray(data.guests) ? data.guests : [];
+  guests.forEach((g) => {
+    g.phone = normalizePhone(g.raw || g.phone, $("cc").value);
+    // Old "sent" meant only that a chat was opened, not confirmed delivery.
+    if (!g.status) { g.status = g.sent ? "opened" : "pending"; g.sent = false; }
+  });
   if (data.opts) opts = { ...opts, ...data.opts };
   // Older versions had no greeting/closing: keep a custom message as-is, otherwise use the Classic wording.
   if (data.greeting === undefined) {
@@ -176,12 +181,12 @@ function currentEvent() {
   const ed = $("endDate").value || sd, et = $("endTime").value;
   const s = sd ? new Date(`${sd}T${st || "00:00"}`) : null;
   let e = ed && et ? new Date(`${ed}T${et}`) : null;
-  if (s && e && e <= s) e = null; // ignore an end that is not after the start
+
   return {
     t: $("title").value.trim(),
     b: $("body").value.trim(),
-    s: s ? s.toISOString() : "",
-    e: e ? e.toISOString() : "",
+    s: s && Number.isFinite(s.getTime()) ? s.toISOString() : "",
+    e: e && Number.isFinite(e.getTime()) ? e.toISOString() : "",
     l: $("location").value.trim(),
     m: $("map").value.trim(),
     h: normalizePhone($("hostPhone").value, $("cc").value),
@@ -246,7 +251,7 @@ function buildMessage(guest) {
     L.push(`✅ *RSVP & add to calendar:*`, invite, "");
     const map = mapUrl(ev);
     if (map) L.push(`🗺️ *Map:*`, map, "");
-    if (ev.s) L.push(`📅 *Google Calendar:*`, googleCalendarUrl({ ...ev, b: body }));
+    if (!eventErrors(ev).length) L.push(`📅 *Google Calendar:*`, googleCalendarUrl({ ...ev, b: body }));
   }
   if (ev.h) L.push("_Or simply reply YES, NO or MAYBE._");
   if (closing || ev.n) L.push("");
@@ -257,13 +262,23 @@ function buildMessage(guest) {
 }
 
 function validate() {
-  const ev = currentEvent();
-  const problems = [];
-  if (!ev.t) problems.push("a title");
-  if (!$("startDate").value) problems.push("a start date");
-  if (!$("startTime").value) problems.push("a start time");
-  if (!ev.h) problems.push("your WhatsApp number");
-  return problems;
+  const problems = eventErrors(currentEvent());
+  if (!$("startTime").value) problems.push("Enter a start time.");
+  // An automatically filled end date alone means no end time was requested.
+  if ($("endDate").value && $("endDate").value !== $("startDate").value && !$("endTime").value) problems.push("Enter an end time, or clear the end date.");
+  const host = phoneResult($("hostPhone").value, $("cc").value);
+  if (host.error) problems.push("Host number: " + host.error);
+  return [...new Set(problems)];
+}
+
+function showValidation() {
+  const problems = validate();
+  $("validationErrors").textContent = problems.join(" ");
+  $("validationErrors").hidden = !problems.length;
+  $("hostPhoneHint").textContent = phoneResult($("hostPhone").value, $("cc").value).phone
+    ? "RSVP destination: +" + currentEvent().h : "Use +country code or a local number with the default country code.";
+  for (const id of ["sendNext", "dlIcs", "dlCard", "copyMsg"]) $(id).disabled = !!problems.length;
+  return problems.length === 0;
 }
 
 // ---------- Card ----------
@@ -350,18 +365,19 @@ function handlePhoto(file) {
 function addGuests(list) {
   const cc = $("cc").value;
   const seen = new Set(guests.map((g) => g.phone).filter(Boolean));
-  let added = 0;
+  let added = 0, duplicates = 0, invalid = 0;
   for (const { name, phone } of list) {
     const norm = normalizePhone(phone, cc);
-    if (norm && seen.has(norm)) continue;
+    if (norm && seen.has(norm)) { duplicates++; continue; }
     if (!norm && !name) continue;
     if (norm) seen.add(norm);
-    guests.push({ name: (name || "").trim(), raw: phone || "", phone: norm, sent: false });
+    if (!norm) invalid++;
+    guests.push({ name: (name || "").trim(), raw: phone || "", phone: norm, sent: false, status: "pending" });
     added++;
   }
   render();
   save();
-  return added;
+  return { added, duplicates, invalid };
 }
 
 function parseCsvRows(text) {
@@ -439,13 +455,14 @@ function parseVcf(text) {
 }
 
 async function handleFiles(files) {
-  let total = 0;
+  const total = { added: 0, duplicates: 0, invalid: 0 };
   for (const f of files) {
     const text = await f.text();
     const list = /BEGIN:VCARD/i.test(text) ? parseVcf(text) : parseCsv(text);
-    total += addGuests(list);
+    const result = addGuests(list);
+    Object.keys(total).forEach((key) => total[key] += result[key]);
   }
-  $("progress").textContent = `Imported ${total} guest${total === 1 ? "" : "s"}.`;
+  $("importSummary").textContent = `Added ${total.added} guests; skipped ${total.duplicates} duplicates; ${total.invalid} invalid numbers retained for correction.`;
 }
 
 async function pickContacts() {
@@ -475,8 +492,10 @@ function toast(html, ms = 6000) {
   toastTimer = setTimeout(() => (el.hidden = true), ms);
 }
 
-function markSent(g) {
-  g.sent = true;
+function updateGuestStatus(g, status, pendingFiles = []) {
+  g.status = status;
+  g.sent = status === "sent";
+  g.pendingFiles = pendingFiles;
   render();
   save();
 }
@@ -500,20 +519,21 @@ function splitShareable(files) {
 
 const fileList = (files) => files.map((f) => `<li>${escapeHtml(f.name)}</li>`).join("");
 
-function openChatStep(g, text, html) {
+function openChatStep(g, text, html, pendingFiles) {
   const who = escapeHtml(firstName(g.name) || "this guest");
   toast(`${html}<div class="btns"><button type="button" class="primary small" id="openChat">Open ${who}'s chat</button></div>`, 120000);
   $("openChat").onclick = () => {
     window.open(waLink(g.phone, text), "_blank", "noopener");
     $("toast").hidden = true;
-    markSent(g);
+    updateGuestStatus(g, "opened", pendingFiles);
   };
 }
 
 async function sendTo(i) {
   const problems = validate();
   if (problems.length) {
-    alert(`Please add ${problems.join(", ")} first.`);
+    showValidation();
+    $("validationErrors").focus();
     return;
   }
   const g = guests[i];
@@ -524,7 +544,7 @@ async function sendTo(i) {
   // Text only: open the chat with the message typed in.
   if (!files.length) {
     window.open(waLink(g.phone, text), "_blank", "noopener");
-    markSent(g);
+    updateGuestStatus(g, "opened");
     return;
   }
 
@@ -536,13 +556,13 @@ async function sendTo(i) {
     if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
     try {
       await navigator.share({ files: share, text });
-      markSent(g);
+      updateGuestStatus(g, "shared", manual.map((f) => f.name));
       if (manual.length) {
         manual.forEach((f) => downloadBlob(f, f.name));
         toast(`These files couldn't go through the Share menu, so they were downloaded. Attach them in ${who}'s chat with 📎:<ul class="steps">${fileList(manual)}</ul>`, 20000);
       }
     } catch (err) {
-      if (err.name === "NotAllowedError") toast("Tap <strong>Send</strong> again to open the Share menu.");
+      if (err.name !== "AbortError") toast("Sharing did not complete. Try again, or download the files and attach them manually.");
       // AbortError: they closed the Share menu, so leave it unsent.
     }
     return;
@@ -571,7 +591,7 @@ async function sendTo(i) {
       try {
         await navigator.share({ files: share, text });
         $("toast").hidden = true;
-        markSent(g);
+        updateGuestStatus(g, "shared", manual.map((f) => f.name));
         if (manual.length) {
           manual.forEach((f) => downloadBlob(f, f.name));
           toast(`These files couldn't be shared, so they were downloaded. Attach them in ${who}'s chat with 📎:<ul class="steps">${fileList(manual)}</ul>`, 20000);
@@ -585,22 +605,22 @@ async function sendTo(i) {
     if (onlyCard) {
       try {
         await navigator.clipboard.write([new ClipboardItem({ "image/png": files[0] })]);
-        openChatStep(g, text, `✅ <strong>Card copied.</strong> Open the chat and press <strong>${pasteKey()}</strong> to paste it, send it, then send the text.`);
+        openChatStep(g, text, `✅ <strong>Card copied.</strong> Open the chat and press <strong>${pasteKey()}</strong> to paste it, send it, then send the text.`, files.map((f) => f.name));
         return;
       } catch (_) {}
     }
     files.forEach((f) => downloadBlob(f, f.name));
     openChatStep(g, text,
       `⬇️ <strong>Downloaded to your Downloads folder:</strong><ul class="steps">${fileList(files)}</ul>` +
-      `Open the chat, attach them with 📎 (or drag them in), then send the text.`);
+      `Open the chat, attach them with 📎 (or drag them in), then send the text.`, files.map((f) => f.name));
   };
   $("toastClose").onclick = () => ($("toast").hidden = true);
 }
 
 function sendNext() {
-  const i = guests.findIndex((g) => !g.sent && g.phone);
+  const i = guests.findIndex((g) => (!g.status || g.status === "pending") && g.phone);
   if (i === -1) {
-    alert(guests.length ? "Everyone has been sent an invite." : "Add some guests first.");
+    alert(guests.length ? "No unattempted guests remain. Review Opened/Shared guests and mark sent only after sending in WhatsApp." : "Add some guests first.");
     return;
   }
   sendTo(i);
@@ -666,6 +686,7 @@ function renderStyleControls() {
 function render() {
   cardCache.clear();
   renderStyleControls();
+  showValidation();
 
   const tbody = $("guestRows");
   tbody.innerHTML = "";
@@ -682,11 +703,45 @@ function render() {
     else phoneTd.innerHTML = `<span class="bad">No valid number (${escapeHtml(g.raw || "empty")})</span>`;
     const act = document.createElement("td");
     act.className = "actions";
-    if (g.sent) act.innerHTML = `<span class="badge">Sent</span> `;
+    const label = { pending: "Not started", opened: "Opened — unconfirmed", shared: "Shared — unconfirmed", sent: "Sent — confirmed by you" }[g.status || "pending"];
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = label;
+    act.appendChild(badge);
+    if (g.pendingFiles && g.pendingFiles.length) {
+      const pending = document.createElement("small");
+      pending.textContent = " Attach manually: " + g.pendingFiles.join(", ");
+      act.appendChild(pending);
+    }
+    if (g.status && g.status !== "pending") {
+      const undo = document.createElement("button");
+      undo.textContent = "Undo";
+      undo.onclick = () => updateGuestStatus(g, "pending");
+      act.appendChild(undo);
+    }
+    if (!g.sent && g.phone) {
+      const confirmSent = document.createElement("button");
+      confirmSent.textContent = "Mark sent";
+      confirmSent.onclick = () => {
+        if (g.pendingFiles?.length && !confirm("Have you attached all pending files and sent the message to this guest?")) return;
+        updateGuestStatus(g, "sent");
+      };
+      act.appendChild(confirmSent);
+    }
+    const edit = document.createElement("button");
+    edit.textContent = "Edit number";
+    edit.onclick = () => {
+      const raw = prompt("Phone number (include +country code for international numbers):", g.raw);
+      if (raw === null) return;
+      g.raw = raw;
+      g.phone = normalizePhone(raw, $("cc").value);
+      updateGuestStatus(g, "pending");
+    };
+    act.appendChild(edit);
     const send = document.createElement("button");
     send.className = "small" + (g.sent ? "" : " primary");
     send.textContent = g.sent ? "Resend" : "Send";
-    send.disabled = !g.phone;
+    send.disabled = !g.phone || validate().length > 0;
     send.onclick = () => sendTo(i);
     const del = document.createElement("button");
     del.className = "small";
@@ -720,7 +775,7 @@ function render() {
 
   const valid = guests.filter((g) => g.phone).length;
   const sent = guests.filter((g) => g.sent).length;
-  $("progress").textContent = guests.length ? `${sent} of ${valid} invites sent.` : "";
+  $("progress").textContent = guests.length ? `${sent} of ${valid} valid guests confirmed sent. ${guests.filter((g) => ["opened", "shared"].includes(g.status)).length} awaiting confirmation. ${guests.length - valid} invalid numbers.` : "";
   $("baseWarn").hidden = !isLocalBase();
 }
 
@@ -732,7 +787,11 @@ $("attachBtn").onclick = () => $("attachFile").click();
 $("attachFile").onchange = (e) => { handleAttachFiles(e.target.files); e.target.value = ""; };
 FIELDS.forEach((f) => $(f).addEventListener("input", () => { render(); save(); }));
 $("cc").addEventListener("change", () => {
-  guests.forEach((g) => (g.phone = normalizePhone(g.raw, $("cc").value)));
+  guests.forEach((g) => {
+    const phone = normalizePhone(g.raw, $("cc").value);
+    if (phone !== g.phone) { g.sent = false; g.status = "pending"; g.pendingFiles = []; }
+    g.phone = phone;
+  });
   render(); save();
 });
 document.querySelectorAll('input[name="layout"]').forEach((r) =>
@@ -777,7 +836,7 @@ $("startDate").addEventListener("change", () => {
   if (!$("endDate").value || $("endDate").value < $("startDate").value) $("endDate").value = $("startDate").value;
   render(); save();
 });
-$("startDate").min = new Date().toISOString().slice(0, 10);
+$("startDate").min = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-${String(new Date().getDate()).padStart(2, "0")}`;
 $("endDate").min = $("startDate").value || $("startDate").min;
 
 $("pickContacts").onclick = pickContacts;
@@ -793,10 +852,10 @@ $("addBtn").onclick = () => {
 $("addPhone").addEventListener("keydown", (e) => e.key === "Enter" && $("addBtn").click());
 $("clearGuests").onclick = () => { if (confirm("Remove all guests from the list?")) { guests = []; render(); save(); } };
 $("sendNext").onclick = sendNext;
-$("resetSent").onclick = () => { guests.forEach((g) => (g.sent = false)); render(); save(); };
+$("resetSent").onclick = () => { guests.forEach((g) => { g.sent = false; g.status = "pending"; g.pendingFiles = []; }); render(); save(); };
 $("dlIcs").onclick = () => {
+  if (!showValidation()) return;
   const ev = currentEvent();
-  if (!ev.t || !ev.s) return alert("Please add a title and start time first.");
   downloadIcs({ ...ev, b: personalize(ev.b, "") });
 };
 render();

@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap" />
-  <link rel="stylesheet" href="styles.css?v=8" />
+  <link rel="stylesheet" href="styles.css?v=9" />
 </head>
 <body>
   <div class="wrap">
@@ -45,6 +45,7 @@
         </div>
       </div>
 
+      <p class="hint">Leave the end time blank for a two-hour calendar entry. For overnight events, set the end date to the following day.</p>
       <label>Time format in the invite</label>
       <div class="seg" role="radiogroup" aria-label="Time format">
         <label class="opt"><input type="radio" name="timeFormat" value="12" checked />
@@ -146,12 +147,13 @@
         </div>
         <div>
           <label for="hostPhone">Your WhatsApp number <span class="hint">— RSVPs come here</span></label>
+          <p id="hostPhoneHint" class="hint" aria-live="polite"></p>
           <input id="hostPhone" placeholder="+60 12 345 6789" />
         </div>
       </div>
       <div class="row">
         <div>
-          <label for="cc">Default country code <span class="hint">— for numbers starting with 0</span></label>
+          <label for="cc">Default country code <span class="hint">— for local numbers (673 Brunei, 60 Malaysia, 65 Singapore)</span></label>
           <input id="cc" placeholder="60" inputmode="numeric" />
         </div>
         <div>
@@ -167,6 +169,7 @@
 
     <section class="card">
       <h2>6. Guests</h2>
+      <p id="importSummary" role="status"></p>
       <div class="btns">
         <button id="pickContacts" type="button">Pick from Contacts</button>
         <button id="uploadBtn" type="button">Upload CSV / vCard</button>
@@ -202,6 +205,8 @@
 
     <section class="card">
       <h2>7. Preview &amp; send</h2>
+      <p id="validationErrors" class="note bad" role="status" tabindex="-1" hidden></p>
+      <p class="note">Opened/Shared does not confirm delivery. After sending in WhatsApp, choose Mark sent beside the guest. Undo returns the guest to the queue.</p>
       <p class="muted" style="margin-top:0">How it looks in WhatsApp for <strong id="previewName">a guest</strong>:</p>
       <div class="wa">
         <div class="bubble">
@@ -228,14 +233,15 @@
       </p>
       <p id="progress" class="muted"></p>
     </section>
-    <p class="muted" style="text-align:center;font-size:12px">Version 8 · 12/24-hour time format</p>
+    <p class="muted" style="text-align:center;font-size:12px">Version 9 · Validated invitations and confirmed sending status</p>
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="shared.js?v=8"></script>
-  <script src="templates.js?v=8"></script>
-  <script src="card.js?v=8"></script>
-  <script src="app.js?v=8"></script>
+  <script src="vendor/libphonenumber.js?v=1.13.17"></script>
+  <script src="shared.js?v=9"></script>
+  <script src="templates.js?v=9"></script>
+  <script src="card.js?v=9"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>
